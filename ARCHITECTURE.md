@@ -28,7 +28,7 @@ hand-off is a function chain — no glue code.
 ```
 input: reactant_smiles, product_smiles
    │
-   ├─ C1  classify_reaction()      → reaction_class + features (annotates the run)
+   ├─ C1  classify_reaction()      → reaction_classes + features (annotates the run)
    │
    ├─ C2  generate_candidates()    → CREATES candidate table
    │                                  (uniprot_id, sequence, source_rhea_id, similarity_score)
@@ -47,7 +47,7 @@ input: reactant_smiles, product_smiles
 ### `src/component1_classification/` — `classify.py`
 ```python
 classify_reaction(reactant_smiles, product_smiles) -> dict
-    # {"reaction_class": "hydrolysis", "features": {...}}
+    # {"reaction_classes": ["oxidation", "decarboxylation"], "features": {...}}  (multi-label)
 ```
 RDKit parses the molecules, computes formula / functional-group deltas, applies the
 rules. Output annotates the run (and can optionally filter what C2 searches for).

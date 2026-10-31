@@ -7,3 +7,4 @@ matplotlib
 drfp
 requests
 jupyter
+pytest
