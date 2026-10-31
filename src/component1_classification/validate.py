@@ -7,7 +7,9 @@ Ground truth per reaction, from any of its EC numbers:
     hydrolysis      EC 3.*
     decarboxylation EC 4.1.1.*
 
-Only Rhea master reactions (direction UN) that have an EC number are scored. EC is a
+Only Rhea master reactions that have an EC number are scored. rhea2ec lists master IDs
+while rhea-reaction-smiles has only directional IDs, so rhea-directions maps each master
+to its LR SMILES (or its RL SMILES with the sides swapped back). EC is a
 proxy, not truth: e.g. some EC 1 reactions genuinely consume water and split the
 substrate, and some EC 3 reactions are not net hydrolyses as written in Rhea.
 """
@@ -51,6 +53,27 @@ def load_rhea2ec(path):
     return ec.groupby(df[id_col].astype(int)).agg(set).to_dict()
 
 
+def load_directions(path):
+    """rhea-directions.tsv: RHEA_ID_MASTER, _LR, _RL, _BI. Returns {master: (lr, rl)}."""
+    df = pd.read_csv(path, sep="\t")
+    return {m: (lr, rl) for m, lr, rl in
+            zip(df["RHEA_ID_MASTER"], df["RHEA_ID_LR"], df["RHEA_ID_RL"])}
+
+
+def master_reactions(smiles, ec_map, directions):
+    """One row (master rhea_id, LR-oriented SMILES) per EC-labelled master reaction."""
+    by_id = dict(zip(smiles["rhea_id"], smiles["smiles"]))
+    rows = []
+    for master in ec_map:
+        lr, rl = directions.get(master, (None, None))
+        if lr in by_id:
+            rows.append((master, by_id[lr]))
+        elif rl in by_id:
+            left, _, right = by_id[rl].partition(">>")
+            rows.append((master, f"{right}>>{left}"))
+    return pd.DataFrame(rows, columns=["rhea_id", "smiles"])
+
+
 def split_reaction_smiles(rxn):
     reactants, _, products = rxn.split(">")
     return reactants.split("."), products.split(".")
@@ -60,7 +83,8 @@ def evaluate(data_dir=RAW_DIR, sample=2000, seed=0):
     smiles = load_reaction_smiles(data_dir / "rhea-reaction-smiles.tsv")
     ec_map = load_rhea2ec(data_dir / "rhea2ec.tsv")
 
-    df = smiles[smiles["rhea_id"].isin(ec_map.keys())]
+    directions = load_directions(data_dir / "rhea-directions.tsv")
+    df = master_reactions(smiles, ec_map, directions)
     if sample and sample < len(df):
         df = df.sample(n=sample, random_state=seed)
 
