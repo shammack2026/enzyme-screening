@@ -1,0 +1,9 @@
+rdkit
+pandas
+numpy
+scikit-learn
+scipy
+matplotlib
+drfp
+requests
+jupyter
