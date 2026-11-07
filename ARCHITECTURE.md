@@ -31,7 +31,8 @@ input: reactant_smiles, product_smiles
    ├─ C1  classify_reaction()      → reaction_classes + features (annotates the run)
    │
    ├─ C2  generate_candidates()    → CREATES candidate table
-   │                                  (uniprot_id, sequence, source_rhea_id, similarity_score)
+   │                                  (uniprot_id, source_rhea_id, similarity_score)
+   │      add_sequences()          → + sequence
    │
    ├─ C3  add_compatibility()      → + compatibility_score
    │
@@ -53,13 +54,17 @@ RDKit parses the molecules, computes formula / functional-group deltas, applies 
 rules. Output annotates the run (and can optionally filter what C2 searches for).
 Validated against Rhea EC labels (see DATA_SOURCES.md).
 
-### `src/component2_similarity/` — `candidates.py`
+### `src/component2_similarity/` — `build_index.py` + `candidates.py` + `sequences.py`
 ```python
-generate_candidates(reaction_smiles, top_k=50) -> DataFrame
+# build_index.py — run once, offline; DRFP-fingerprints every Rhea master reaction and
+#                  saves fingerprints + rhea2uniprot pairs to data/processed/component2_index.npz
+generate_candidates(reactant_smiles, product_smiles, top_k=50) -> DataFrame
+    # uniprot_id, source_rhea_id, similarity_score — one row per enzyme
+add_sequences(candidates_df) -> DataFrame   # + sequence (UniProt REST; source is swappable)
 ```
-Loads the preprocessed Rhea reaction DB from `data/processed/`, fingerprints the input
-reaction, ranks known reactions by Tanimoto, attaches enzymes via `rhea2uniprot`.
-**Creates** the candidate table.
+Fingerprints the input reaction, ranks indexed reactions by Tanimoto, expands the top_k
+reactions to their Swiss-Prot enzymes, keeps each enzyme's best match.
+**Creates** the candidate table. Validated by leave-one-out recall@k (`validate.py`).
 
 ### `src/component3_compatibility/` — `train.py` + `predict.py`
 ```python
@@ -89,7 +94,8 @@ weighted sum and Pareto front. Validate on controlled scenarios + weight sensiti
 ```python
 def run_pipeline(reactant_smiles, product_smiles):
     info  = classify_reaction(reactant_smiles, product_smiles)   # C1
-    cands = generate_candidates(reaction_smiles)                 # C2
+    cands = generate_candidates(reactant_smiles, product_smiles) # C2
+    cands = add_sequences(cands)                                 # C2
     cands = add_compatibility(reaction_smiles, cands)            # C3
     cands = add_property(cands)                                  # C4
     return rank(cands)                                           # C5

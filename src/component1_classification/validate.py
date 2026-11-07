@@ -64,11 +64,11 @@ def load_directions(path):
             zip(df["RHEA_ID_MASTER"], df["RHEA_ID_LR"], df["RHEA_ID_RL"])}
 
 
-def master_reactions(smiles, ec_map, directions):
-    """One row (master rhea_id, LR-oriented SMILES) per EC-labelled master reaction."""
+def master_reactions(smiles, masters, directions):
+    """One row (master rhea_id, LR-oriented SMILES) per master ID in `masters`."""
     by_id = dict(zip(smiles["rhea_id"], smiles["smiles"]))
     rows = []
-    for master in ec_map:
+    for master in masters:
         lr, rl = directions.get(master, (None, None))
         if lr in by_id:
             rows.append((master, by_id[lr]))

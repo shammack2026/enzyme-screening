@@ -1,0 +1,4 @@
+class,precision,recall,support,tp,fp,fn
+redox,0.9751,0.8595,2556,2197,56,359
+decarboxylation,0.2571,0.9864,147,145,419,2
+hydrolysis,0.7114,0.9418,979,922,374,57

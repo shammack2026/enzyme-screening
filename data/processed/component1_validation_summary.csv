@@ -1,0 +1,7 @@
+metric,value
+reactions_scored,7390
+failed_to_classify,0
+assigned_at_least_one_class,3689
+assigned_no_class,3701
+assigned_no_class_other_ec,3361
+assigned_no_class_target_ec,340
