@@ -1,6 +1,8 @@
 """Validate Component 1 against Rhea EC numbers (weak labels).
 
-    python -m src.component1_classification.validate [--sample 2000] [--seed 0]
+    python -m src.component1_classification.validate [--sample 2000] [--seed 0] [--out CSV]
+
+Writes the per-class table to --out and overall counts to <out stem>_summary.csv.
 
 Ground truth per reaction, from any of its EC numbers:
     redox           EC 1.*      (oxidation and reduction pooled — EC doesn't say which side)
@@ -23,15 +25,17 @@ from rdkit import RDLogger
 
 from src.component1_classification.classify import classify_reaction
 
-RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+RAW_DIR = DATA_DIR / "raw"
+DEFAULT_OUT = DATA_DIR / "processed" / "component1_validation.csv"
 
 TARGETS = {
     "redox": (lambda ecs: any(ec.startswith("1.") for ec in ecs),
               lambda labels: "oxidation" in labels or "reduction" in labels),
-    "hydrolysis": (lambda ecs: any(ec.startswith("3.") for ec in ecs),
-                   lambda labels: "hydrolysis" in labels),
     "decarboxylation": (lambda ecs: any(ec.startswith("4.1.1.") for ec in ecs),
                         lambda labels: "decarboxylation" in labels),
+    "hydrolysis": (lambda ecs: any(ec.startswith("3.") for ec in ecs),
+                   lambda labels: "hydrolysis" in labels),
 }
 
 
@@ -79,7 +83,7 @@ def split_reaction_smiles(rxn):
     return reactants.split("."), products.split(".")
 
 
-def evaluate(data_dir=RAW_DIR, sample=2000, seed=0):
+def evaluate(data_dir=RAW_DIR, sample=2000, seed=0, out=DEFAULT_OUT):
     smiles = load_reaction_smiles(data_dir / "rhea-reaction-smiles.tsv")
     ec_map = load_rhea2ec(data_dir / "rhea2ec.tsv")
 
@@ -90,6 +94,7 @@ def evaluate(data_dir=RAW_DIR, sample=2000, seed=0):
 
     counts = {t: Counter() for t in TARGETS}
     label_counts, failures = Counter(), 0
+    unlabelled = Counter()  # no class assigned: split by whether any target EC applies
     for rhea_id, rxn in zip(df["rhea_id"], df["smiles"]):
         try:
             labels = classify_reaction(*split_reaction_smiles(rxn))["reaction_classes"]
@@ -98,21 +103,56 @@ def evaluate(data_dir=RAW_DIR, sample=2000, seed=0):
             continue
         label_counts.update(labels or ["(none)"])
         ecs = ec_map[rhea_id]
+        if not labels:
+            has_target = any(is_true(ecs) for is_true, _ in TARGETS.values())
+            unlabelled["target_ec" if has_target else "other_ec"] += 1
         for target, (is_true, is_pred) in TARGETS.items():
             truth, pred = is_true(ecs), is_pred(labels)
             counts[target]["tp" if truth and pred else
                            "fp" if pred else
                            "fn" if truth else "tn"] += 1
 
-    print(f"scored {len(df) - failures} reactions with EC labels "
-          f"({failures} failed to parse/classify)\n")
-    print(f"{'class':<16}{'TP':>6}{'FP':>6}{'FN':>6}{'precision':>11}{'recall':>8}")
+    rows = []
     for target, c in counts.items():
-        precision = c["tp"] / (c["tp"] + c["fp"]) if c["tp"] + c["fp"] else float("nan")
-        recall = c["tp"] / (c["tp"] + c["fn"]) if c["tp"] + c["fn"] else float("nan")
-        print(f"{target:<16}{c['tp']:>6}{c['fp']:>6}{c['fn']:>6}{precision:>11.3f}{recall:>8.3f}")
+        support = c["tp"] + c["fn"]
+        rows.append({
+            "class": target,
+            "precision": c["tp"] / (c["tp"] + c["fp"]) if c["tp"] + c["fp"] else float("nan"),
+            "recall": c["tp"] / support if support else float("nan"),
+            "support": support,
+            "tp": c["tp"], "fp": c["fp"], "fn": c["fn"],
+        })
+    results = pd.DataFrame(rows)
+
+    scored = len(df) - failures
+    n_unlabelled = sum(unlabelled.values())
+    summary = pd.DataFrame([
+        ("reactions_scored", scored),
+        ("failed_to_classify", failures),
+        ("assigned_at_least_one_class", scored - n_unlabelled),
+        ("assigned_no_class", n_unlabelled),
+        ("assigned_no_class_other_ec", unlabelled["other_ec"]),
+        ("assigned_no_class_target_ec", unlabelled["target_ec"]),
+    ], columns=["metric", "value"])
+
+    print(f"scored {scored} reactions with EC labels ({failures} failed to parse/classify)\n")
+    print(f"{'class':<16}{'TP':>6}{'FP':>6}{'FN':>6}{'precision':>11}{'recall':>8}{'support':>9}")
+    for r in rows:
+        print(f"{r['class']:<16}{r['tp']:>6}{r['fp']:>6}{r['fn']:>6}"
+              f"{r['precision']:>11.3f}{r['recall']:>8.3f}{r['support']:>9}")
     print("\npredicted label counts:", dict(label_counts.most_common()))
-    return counts
+    print()
+    for metric, value in summary.itertuples(index=False):
+        print(f"{metric:<30}{value:>7}")
+
+    if out:
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        summary_out = out.with_name(f"{out.stem}_summary.csv")
+        results.to_csv(out, index=False, float_format="%.4f")
+        summary.to_csv(summary_out, index=False)
+        print(f"\nwrote {out} and {summary_out}")
+    return results, summary
 
 
 def main():
@@ -120,9 +160,11 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=RAW_DIR)
     parser.add_argument("--sample", type=int, default=2000, help="0 = all reactions")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT,
+                        help="per-class results CSV; summary goes to <stem>_summary.csv")
     args = parser.parse_args()
     RDLogger.DisableLog("rdApp.*")  # [H+] and unparseable Rhea SMILES are noisy
-    evaluate(args.data_dir, args.sample, args.seed)
+    evaluate(args.data_dir, args.sample, args.seed, args.out)
 
 
 if __name__ == "__main__":
