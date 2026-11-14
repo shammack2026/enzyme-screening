@@ -1,0 +1,246 @@
+# Automated Enzyme Screening Pipeline
+
+A five-component pipeline that takes a reaction (as reactant and product SMILES) and
+returns a ranked list of candidate enzymes predicted to catalyse it. Every component
+shares one data contract — a candidate table keyed on `uniprot_id` that accumulates
+columns as it passes through — so the hand-off between components is a function chain
+rather than glue code. See [ARCHITECTURE.md](ARCHITECTURE.md) for the contract and
+[DATA_SOURCES.md](DATA_SOURCES.md) for which dataset feeds which component and why.
+
+**Status: Components 1–3 implemented. Components 4 (Tm prediction) and 5 (ranking) are
+not written yet.**
+
+| | component | entry point | state |
+|---|---|---|---|
+| C1 | rule-based reaction classification | `classify_reaction()` | done, validated |
+| C2 | reaction similarity → candidate enzymes | `generate_candidates()` | done, validated |
+| C3 | ML enzyme–reaction compatibility | `add_compatibility()` | done, validated |
+| C4 | ML thermostability (Tm) prediction | `add_property()` | not implemented |
+| C5 | multiobjective ranking | `rank()` | not implemented |
+
+The guiding principle: **reuse data assembly, build the methods.** Every dataset is
+reused as-is; every rule set, model and optimizer here is written from scratch.
+
+---
+
+## Setup
+
+Developed on Python 3.14 (3.14.4, Linux/WSL); no version-specific features are used, so
+3.11+ should work (untested below 3.14).
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+`requirements.txt` pulls rdkit, pandas, numpy, scikit-learn, scipy, matplotlib, drfp,
+biopython, joblib, requests, jupyter and pytest. There is deliberately **no PyTorch
+dependency** (see "Why ReactZyme's own splits are unused" below).
+
+## Running the tests
+
+```bash
+python -m pytest            # 49 tests
+```
+
+48 of the 49 tests use small in-memory fixtures and pass with **no data downloaded**
+(verified by hiding the index); the 1 remaining test skips automatically until the C2
+index is built. This is the quickest way
+to confirm a working install.
+
+---
+
+## Downloading the data
+
+Nothing in `data/raw/` is version-controlled; all of it is re-downloadable. Total ≈ 240 MB.
+
+**Rhea** (C1 validation, C2 index) — CC-BY-4.0, <https://www.rhea-db.org/download>:
+
+```bash
+cd data/raw
+for f in rhea-reaction-smiles.tsv rhea2ec.tsv rhea-directions.tsv rhea2uniprot_sprot.tsv; do
+  curl -L -o "$f" "https://ftp.expasy.org/databases/rhea/tsv/$f"
+done
+```
+
+**ReactZyme** (C3 training) — MIT, <https://zenodo.org/records/11494913>:
+
+```bash
+mkdir -p data/raw/reactzyme && cd data/raw/reactzyme
+curl -L -o cleaned_uniprot_rhea.tsv \
+  "https://zenodo.org/api/records/11494913/files/cleaned_uniprot_rhea.tsv/content"
+```
+
+`cleaned_uniprot_rhea.tsv` (87 MB) is the only ReactZyme file the code reads. The record
+also publishes three `.pt` split archives, which this project does not use.
+
+**FLIP meltome** (C4) is not needed yet — C4 is unimplemented.
+
+## Building the derived artefacts
+
+Both are git-ignored (`*.npz`, `*.pkl`) and must be regenerated after cloning:
+
+```bash
+python -m src.component2_similarity.build_index    # ~5 min  → component2_index.npz (2.6 MB)
+python -m src.component3_compatibility.train       # ~1 min  → component3_model.pkl (231 MB)
+```
+
+`build_index` must run first: C3 reuses the C2 fingerprints, so a reaction is encoded
+identically whether it is a training example or a live query.
+
+## Reproducing the reported numbers
+
+```bash
+python -m src.component1_classification.validate --sample 0   # ~20 s
+python -m src.component2_similarity.validate                  # ~20 s
+python -m src.component3_compatibility.train                  # ~1 min
+```
+
+Results are written to `data/processed/component{1,3}_validation.csv` (committed, so the
+reported numbers can be diffed against a re-run). All three are seeded and deterministic.
+
+---
+
+## Results
+
+### C1 — rule-based classification vs. Rhea EC labels
+
+7,390 EC-labelled master reactions, 0 parse failures. EC is a *weak* label: the first
+digit maps only roughly onto the target classes (EC 1 ≈ redox, EC 3 ≈ hydrolysis,
+EC 4.1.1 ≈ decarboxylation).
+
+| class | precision | recall | support |
+|---|---|---|---|
+| redox | 0.975 | 0.860 | 2556 |
+| decarboxylation | 0.257 | 0.986 | 147 |
+| hydrolysis | 0.711 | 0.942 | 979 |
+
+**The decarboxylation precision is mostly a ground-truth artefact, not a chemistry
+error.** `diagnose_fps.py` breaks the false positives down by EC digit: 66% are EC 1
+(oxidative decarboxylases, of which 247 are simultaneously labelled as redox by the
+classifier) and 23% are EC 2 (acyl transfers that release CO₂). All of them do release
+CO₂ as Rhea writes them; EC 4.1.1 simply does not cover them. The genuine errors are a
+small minority — the clearest being EC 4.2.3 reactions in the hydrolysis column, where
+diphosphate loss plus water addition mimics hydrolysis.
+
+Redox recall is capped by the cofactor lookup table: reactions oxidised by FAD, quinones
+or cytochromes are missed. Adding their InChIKeys to `PARTICIPANT_INCHIKEYS` is the
+obvious extension.
+
+### C2 — retrieval, leave-one-out recall@k
+
+1,000 held-out reactions. Each query reaction is **removed from the index** before its own
+SMILES is used as the query, otherwise every reaction trivially retrieves itself at
+similarity 1.0.
+
+| k | 1 | 10 | 50 | 100 | 500 | anywhere |
+|---|---|---|---|---|---|---|
+| recall@k | 0.283 | 0.433 | 0.515 | 0.541 | 0.581 | 0.613 |
+
+The **ceiling is 0.763**: for 24% of held-out reactions, no known enzyme is annotated to
+any *other* indexed reaction, so no similarity method can retrieve it. Against that
+ceiling, 0.613 is ~80% of what is achievable. Enzymes sharing a source reaction share a
+score and are ordered arbitrarily (by accession), so small-k figures carry that noise.
+
+### C3 — compatibility classifier, ROC AUC
+
+Random forest (300 trees) on DRFP reaction bits + Biopython sequence descriptors;
+20,000 positives, 1:1 negatives.
+
+| split | trained on | tested on | ROC AUC | avg precision |
+|---|---|---|---|---|
+| reaction | random | random | 0.815 | 0.805 |
+| **reaction** | **hard** | **hard** | **0.710** | **0.682** |
+| reaction | random | hard | 0.603 | 0.590 |
+| enzyme | random | random | 0.951 | 0.956 |
+| **enzyme** | **hard** | **hard** | **0.917** | **0.922** |
+| enzyme | random | hard | 0.826 | 0.826 |
+
+The bold rows are the defensible numbers. **The reaction split is the honest one** — no
+Rhea reaction appears on both sides, so the model must generalise to unseen chemistry.
+The enzyme split stays high because a held-out enzyme's *reaction* is usually still in
+training, and reaction identity carries most of the signal.
+
+**Negative sampling dominates the result, exactly as DATA_SOURCES.md warns.** The
+`random → hard` rows take the random-negative models and score them on hard negatives:
+0.815 → 0.603 and 0.951 → 0.826. That collapse is the inflation random negatives buy you,
+measured rather than asserted. Hard negatives here are reactions that are *similar*
+(C2 DRFP Tanimoto) to one the enzyme really catalyses but that it is not annotated to —
+which is the discrimination the pipeline actually needs.
+
+---
+
+## Design decisions worth knowing
+
+**Why ReactZyme's own splits are unused.** The three `.pt` archives are PyTorch pickles.
+Reading them would mean unpickling a downloaded file (arbitrary code execution) and taking
+on a PyTorch dependency that nothing else here needs — sklearn covers every model in this
+project. All three split types are reproducible from the TSV anyway: group on Rhea master
+ID (reaction split), on `Entry` (enzyme split), or on `Date of creation` (time split).
+The only thing the published splits buy is leaderboard comparability against deep
+graph/protein-LM models, which a descriptor-based random forest is not competing with.
+
+**Two leakage traps in C3, both closed.** (1) On a reaction split, each side samples
+negatives only from its own reactions — otherwise a training pair's hard negative can be a
+*test* reaction, putting test chemistry into training. (2) Negatives are checked against
+the full annotation table, so a reaction held out for an enzyme is never handed back to
+that enzyme as a negative. Grouped splits are used throughout; a random split over pairs
+would leak near-duplicates (one reaction can carry 4,000 enzymes).
+
+**C2 and C3 draw enzymes from different universes — the integration gotcha in
+DATA_SOURCES.md is real and measurable.** C2 retrieves from Rhea's full
+`rhea2uniprot_sprot` (236,488 proteins, 14,339 reactions); C3 trains on ReactZyme
+(178,451 enzymes, 10,776 indexed reactions). Worked example: for pentanamide hydrolysis,
+C2's top hit is P95896 on RHEA:10000 at similarity 1.0, but C3 scores it only 0.17 —
+because **RHEA:10000 does not appear in ReactZyme at all**, and P95896 appears there under
+a different reaction. The model is not misbehaving (on held-out ReactZyme pairs, positives
+score a median 0.78 vs 0.35 for negatives, AUC 0.876); the candidate is simply outside its
+training distribution. **Implication for C5:** `compatibility_score` is trustworthy mainly
+for candidates whose reactions ReactZyme covers. That coverage should be carried as its own
+column rather than hidden inside the score.
+
+**Protonation and charge.** Rhea writes molecules as their pH 7.3 major microspecies, so
+raw hydrogen counts move with protonation state. C1 therefore uses `H − formal charge`,
+which is protonation-invariant, and matches cofactors on the first 14 characters of the
+InChIKey (the connectivity block), so charged and neutral NADH match one entry. The redox
+fallback uses a degree-of-reduction count rather than the naive "loses 2H / gains O",
+which would label every hydrolysis an oxidation.
+
+---
+
+## Layout
+
+```
+src/component1_classification/   classify.py  validate.py  diagnose_fps.py
+src/component2_similarity/       build_index.py  candidates.py  sequences.py  validate.py
+src/component3_compatibility/    features.py  dataset.py  train.py  predict.py
+tests/                           test_component1.py  test_component2.py  test_component3.py
+data/raw/                        downloaded datasets (git-ignored)
+data/processed/                  validation CSVs (committed); index + model (git-ignored)
+```
+
+Each component's `validate.py` is a standalone CLI with `--help`. Shared Rhea loaders live
+in `src/component1_classification/validate.py` and are imported by the later components.
+
+## Pipeline usage (C1–C3)
+
+```python
+from src.component1_classification.classify import classify_reaction
+from src.component2_similarity.candidates import generate_candidates
+from src.component2_similarity.sequences import add_sequences
+from src.component3_compatibility.predict import add_compatibility
+
+reactants, products = ["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"]
+
+info  = classify_reaction(reactants, products)          # {'reaction_classes': ['hydrolysis'], ...}
+cands = generate_candidates(reactants, products, top_k=10)
+cands = add_sequences(cands)                            # + sequence  (UniProt REST)
+cands = add_compatibility(reactants, products, cands)   # + compatibility_score
+```
+
+`add_sequences` fetches from the UniProt REST API in batches of 100; its `source=`
+argument accepts any `list[str] -> dict[accession, sequence]` callable, so a local
+Swiss-Prot FASTA reader can replace the network call (that reader is not written yet).
+Candidate lists are large — median 492 enzymes, up to 14,397 for promiscuous reactions —
+so C4/C5 should expect to cap them.
