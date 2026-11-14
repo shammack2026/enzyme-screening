@@ -5,6 +5,8 @@ scikit-learn
 scipy
 matplotlib
 drfp
+biopython
+joblib
 requests
 jupyter
 pytest

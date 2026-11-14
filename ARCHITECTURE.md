@@ -66,13 +66,18 @@ Fingerprints the input reaction, ranks indexed reactions by Tanimoto, expands th
 reactions to their Swiss-Prot enzymes, keeps each enzyme's best match.
 **Creates** the candidate table. Validated by leave-one-out recall@k (`validate.py`).
 
-### `src/component3_compatibility/` — `train.py` + `predict.py`
+### `src/component3_compatibility/` — `features.py` + `dataset.py` + `train.py` + `predict.py`
 ```python
-# train.py   — run once, offline; trains RF on ReactZyme/EnzymeMap, saves model.pkl
-add_compatibility(reaction_smiles, candidates_df) -> DataFrame   # + compatibility_score
+# train.py — run once, offline; trains RF on ReactZyme positives + sampled negatives,
+#            saves data/processed/component3_model.pkl
+add_compatibility(reactant_smiles, product_smiles, candidates_df) -> DataFrame
+    # + compatibility_score   (needs the `sequence` column)
 ```
-Featurizes the reaction + each enzyme sequence, runs the trained classifier.
-NOTE: negative sampling strategy lives here — see the pitfall in DATA_SOURCES.md.
+Features are the reaction's DRFP bits (reused from the C2 index, folded to 1024) plus
+Biopython sequence descriptors. `dataset.py` holds the negative sampling — random or
+hard (negatives drawn from C2's nearest reactions) at a configurable ratio — and the
+grouped reaction/enzyme splits. ReactZyme's own `.pt` splits are deliberately unused;
+see the module docstring. NOTE: negative sampling is the pitfall in DATA_SOURCES.md.
 
 ### `src/component4_property/` — `train.py` + `predict.py`
 ```python
@@ -96,7 +101,7 @@ def run_pipeline(reactant_smiles, product_smiles):
     info  = classify_reaction(reactant_smiles, product_smiles)   # C1
     cands = generate_candidates(reactant_smiles, product_smiles) # C2
     cands = add_sequences(cands)                                 # C2
-    cands = add_compatibility(reaction_smiles, cands)            # C3
+    cands = add_compatibility(reactant_smiles, product_smiles, cands)  # C3
     cands = add_property(cands)                                  # C4
     return rank(cands)                                           # C5
 ```

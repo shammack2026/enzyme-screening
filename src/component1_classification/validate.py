@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=RAW_DIR)
     parser.add_argument("--sample", type=int, default=2000, help="0 = all reactions")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT,
+    parser.add_argument("--out", type=lambda s: Path(s) if s else None, default=DEFAULT_OUT,
                         help="per-class results CSV; summary goes to <stem>_summary.csv")
     args = parser.parse_args()
     RDLogger.DisableLog("rdApp.*")  # [H+] and unparseable Rhea SMILES are noisy
