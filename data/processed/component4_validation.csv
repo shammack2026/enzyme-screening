@@ -1,0 +1,4 @@
+model,split,mae,rmse,r2,n_train,n_test
+mean_baseline,mixed,8.0407,11.3031,-0.0005,66747,3116
+rf,mixed,5.5247,7.4068,0.5704,66747,3116
+xgb,mixed,5.6663,7.5136,0.5579,66747,3116

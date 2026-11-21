@@ -79,14 +79,16 @@ hard (negatives drawn from C2's nearest reactions) at a configurable ratio — a
 grouped reaction/enzyme splits. ReactZyme's own `.pt` splits are deliberately unused;
 see the module docstring. NOTE: negative sampling is the pitfall in DATA_SOURCES.md.
 
-### `src/component4_property/` — `train.py` + `predict.py`
+### `src/component4_property/` — `features.py` + `train.py` + `predict.py`
 ```python
-# train.py   — run once, offline; trains regressor on FLIP meltome, saves model.pkl
-add_property(candidates_df) -> DataFrame   # + predicted_tm
+# train.py — run once, offline; trains RandomForestRegressor (xgboost optional) on the
+#            FLIP meltome mixed split, saves data/processed/component4_model.pkl
+add_property(candidates_df) -> DataFrame   # + predicted_tm (deg C; needs `sequence`)
 ```
-Featurizes each sequence (length, AA composition, physicochemical features), runs the
-trained regressor. Predicts Tm for candidates it never saw labeled — evaluate on
-generalization (FLIP mixed split).
+`features.py` imports C3's descriptors rather than redefining them, so a candidate's C3
+and C4 features stay in step. The mixed split is reproduced from FLIP's cluster columns:
+80% of clusters contribute all members to train, the held-out 20% contribute only their
+representatives to test. Predicts Tm for candidates it never saw labeled.
 
 ### `src/component5_optimization/` — `optimize.py`
 ```python

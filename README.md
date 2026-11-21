@@ -7,15 +7,14 @@ columns as it passes through — so the hand-off between components is a functio
 rather than glue code. See [ARCHITECTURE.md](ARCHITECTURE.md) for the contract and
 [DATA_SOURCES.md](DATA_SOURCES.md) for which dataset feeds which component and why.
 
-**Status: Components 1–3 implemented. Components 4 (Tm prediction) and 5 (ranking) are
-not written yet.**
+**Status: Components 1–4 implemented. Component 5 (ranking) is not written yet.**
 
 | | component | entry point | state |
 |---|---|---|---|
 | C1 | rule-based reaction classification | `classify_reaction()` | done, validated |
 | C2 | reaction similarity → candidate enzymes | `generate_candidates()` | done, validated |
 | C3 | ML enzyme–reaction compatibility | `add_compatibility()` | done, validated |
-| C4 | ML thermostability (Tm) prediction | `add_property()` | not implemented |
+| C4 | ML thermostability (Tm) prediction | `add_property()` | done, validated |
 | C5 | multiobjective ranking | `rank()` | not implemented |
 
 The guiding principle: **reuse data assembly, build the methods.** Every dataset is
@@ -35,16 +34,18 @@ pip install -r requirements.txt
 ```
 
 `requirements.txt` pulls rdkit, pandas, numpy, scikit-learn, scipy, matplotlib, drfp,
-biopython, joblib, requests, jupyter and pytest. There is deliberately **no PyTorch
-dependency** (see "Why ReactZyme's own splits are unused" below).
+biopython, pyarrow, xgboost, joblib, requests, jupyter and pytest. xgboost is needed only
+for C4's optional `--model xgb|both` comparison; the saved model is a scikit-learn forest.
+There is deliberately **no PyTorch dependency** (see "Why ReactZyme's own splits are
+unused" below).
 
 ## Running the tests
 
 ```bash
-python -m pytest            # 49 tests
+python -m pytest            # 63 tests
 ```
 
-48 of the 49 tests use small in-memory fixtures and pass with **no data downloaded**
+62 of the 63 tests use small in-memory fixtures and pass with **no data downloaded**
 (verified by hiding the index); the 1 remaining test skips automatically until the C2
 index is built. This is the quickest way
 to confirm a working install.
@@ -75,7 +76,13 @@ curl -L -o cleaned_uniprot_rhea.tsv \
 `cleaned_uniprot_rhea.tsv` (87 MB) is the only ReactZyme file the code reads. The record
 also publishes three `.pt` split archives, which this project does not use.
 
-**FLIP meltome** (C4) is not needed yet — C4 is unimplemented.
+**FLIP meltome** (C4) — the HuggingFace copy of the FLIP clusters table, which carries the
+cluster assignments the mixed split needs:
+
+```bash
+mkdir -p data/raw/meltome && curl -L -o data/raw/meltome/flip_clusters.parquet \
+  "https://huggingface.co/api/datasets/cradle-bio/FLIP_clusters/parquet/default/train/0.parquet"
+```
 
 ## Building the derived artefacts
 
@@ -84,6 +91,7 @@ Both are git-ignored (`*.npz`, `*.pkl`) and must be regenerated after cloning:
 ```bash
 python -m src.component2_similarity.build_index    # ~5 min  → component2_index.npz (2.6 MB)
 python -m src.component3_compatibility.train       # ~1 min  → component3_model.pkl (231 MB)
+python -m src.component4_property.train            # ~1 min  → component4_model.pkl
 ```
 
 `build_index` must run first: C3 reuses the C2 fingerprints, so a reaction is encoded
@@ -95,9 +103,10 @@ identically whether it is a training example or a live query.
 python -m src.component1_classification.validate --sample 0   # ~20 s
 python -m src.component2_similarity.validate                  # ~20 s
 python -m src.component3_compatibility.train                  # ~1 min
+python -m src.component4_property.train --model both          # ~2 min
 ```
 
-Results are written to `data/processed/component{1,3}_validation.csv` (committed, so the
+Results are written to `data/processed/component{1,3,4}_validation.csv` (committed, so the
 reported numbers can be diffed against a re-run). All three are seeded and deterministic.
 
 ---
@@ -169,6 +178,37 @@ measured rather than asserted. Hard negatives here are reactions that are *simil
 (C2 DRFP Tanimoto) to one the enzyme really catalyses but that it is not annotated to —
 which is the discrimination the pipeline actually needs.
 
+### C4 — Tm regression, FLIP meltome mixed split
+
+83,440 measurements over 33,989 unique sequences in 15,579 clusters. Trained on 66,747
+rows from 12,463 clusters; tested on the 3,116 representatives of the held-out clusters.
+
+| model | MAE (°C) | RMSE (°C) | R² |
+|---|---|---|---|
+| mean baseline | 8.04 | 11.30 | −0.000 |
+| **random forest** | **5.52** | **7.41** | **0.570** |
+| xgboost | 5.67 | 7.51 | 0.558 |
+
+The random forest is saved as the model; xgboost was compared (`--model both`) and is
+marginally worse here, so the simpler model stands. Train R² is 0.897 against test 0.570,
+so the forest is fitting the training clusters hard — expected, and the reason the split
+has to be cluster-based.
+
+**R² ≈ 0.57 from composition descriptors alone is better than DATA_SOURCES.md's "modest"
+expectation, but read it with two caveats.** First, much of the signal is organism-level:
+thermophile proteins have distinctive amino-acid composition, so the model partly infers
+"what kind of organism is this from" rather than the specific fold's stability. Second,
+**predictions compress toward the mean** — sd(predicted) / sd(actual) = 0.70, the test
+range is 41–89 °C against a true 28–99 °C, and only 177 of the 254 genuinely
+thermostable (> 70 °C) sequences are predicted above 70 °C. 15.3% of test sequences are
+off by more than 10 °C.
+
+*Implication for C5:* `predicted_tm` discriminates much less between candidates than its
+raw units suggest — on a real candidate list the spread was ~5 °C. Weighting raw
+`compatibility_score` against raw `predicted_tm` would silently let compatibility dominate.
+Both objectives should be normalised (z-scored or min-maxed over the candidate set) before
+any weighted sum, and the Pareto path is the safer default.
+
 ---
 
 ## Design decisions worth knowing
@@ -215,7 +255,8 @@ which would label every hydrolysis an oxidation.
 src/component1_classification/   classify.py  validate.py  diagnose_fps.py
 src/component2_similarity/       build_index.py  candidates.py  sequences.py  validate.py
 src/component3_compatibility/    features.py  dataset.py  train.py  predict.py
-tests/                           test_component1.py  test_component2.py  test_component3.py
+src/component4_property/         features.py  train.py  predict.py
+tests/                           test_component1.py ... test_component4.py
 data/raw/                        downloaded datasets (git-ignored)
 data/processed/                  validation CSVs (committed); index + model (git-ignored)
 ```
@@ -223,13 +264,14 @@ data/processed/                  validation CSVs (committed); index + model (git
 Each component's `validate.py` is a standalone CLI with `--help`. Shared Rhea loaders live
 in `src/component1_classification/validate.py` and are imported by the later components.
 
-## Pipeline usage (C1–C3)
+## Pipeline usage (C1–C4)
 
 ```python
 from src.component1_classification.classify import classify_reaction
 from src.component2_similarity.candidates import generate_candidates
 from src.component2_similarity.sequences import add_sequences
 from src.component3_compatibility.predict import add_compatibility
+from src.component4_property.predict import add_property
 
 reactants, products = ["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"]
 
@@ -237,6 +279,7 @@ info  = classify_reaction(reactants, products)          # {'reaction_classes': [
 cands = generate_candidates(reactants, products, top_k=10)
 cands = add_sequences(cands)                            # + sequence  (UniProt REST)
 cands = add_compatibility(reactants, products, cands)   # + compatibility_score
+cands = add_property(cands)                             # + predicted_tm (°C)
 ```
 
 `add_sequences` fetches from the UniProt REST API in batches of 100; its `source=`

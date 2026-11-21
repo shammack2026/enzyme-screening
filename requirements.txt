@@ -6,6 +6,8 @@ scipy
 matplotlib
 drfp
 biopython
+pyarrow
+xgboost
 joblib
 requests
 jupyter
