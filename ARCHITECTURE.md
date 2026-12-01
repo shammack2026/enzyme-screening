@@ -108,14 +108,18 @@ sensitivity.
 
 ### Top level — `src/pipeline.py`
 ```python
-def run_pipeline(reactant_smiles, product_smiles):
-    info  = classify_reaction(reactant_smiles, product_smiles)   # C1
-    cands = generate_candidates(reactant_smiles, product_smiles) # C2
-    cands = add_sequences(cands)                                 # C2
-    cands = add_compatibility(reactant_smiles, product_smiles, cands)  # C3
-    cands = add_property(cands)                                  # C4
-    return rank(cands)                                           # C5
+run_pipeline(reactant_smiles, product_smiles, top_k=50, w_compat=0.5, w_tm=0.5,
+             method="weighted", top_n=100, ood_policy="separate") -> PipelineResult
+    # PipelineResult(ranked, reaction_classes, features, n_retrieved, n_out_of_domain)
+
+python -m src.pipeline                      # built-in RHEA:10000 demo
+python -m src.pipeline --reactants CCO O=O --products CC=O OO
 ```
+Chains C1-C5 over the candidate table. Two things it does beyond calling them in order:
+the three offline artifacts (C2 index, C3/C4 models) are checked **before** C2 runs and
+before any sequence is fetched, so a missing one fails immediately naming the build command;
+and C1's label is attached to the result as metadata only — C2 fingerprints the reaction
+directly, so a misclassification can never shrink the candidate pool.
 
 ### Shared — `src/data.py`
 One place for loading/preprocessing the raw datasets (Rhea, ReactZyme, FLIP meltome)

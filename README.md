@@ -7,9 +7,11 @@ columns as it passes through — so the hand-off between components is a functio
 rather than glue code. See [ARCHITECTURE.md](ARCHITECTURE.md) for the contract and
 [DATA_SOURCES.md](DATA_SOURCES.md) for which dataset feeds which component and why.
 
-**Status: all five components implemented.** The one piece still missing is the top-level
-`src/pipeline.py` orchestrator described below — the components are called in sequence by
-hand, not yet by a committed function.
+**Status: all five components implemented and chained end to end by `src/pipeline.py`.**
+
+```bash
+python -m src.pipeline      # the full demo on RHEA:10000, once the artifacts are built
+```
 
 | | component | entry point | state |
 |---|---|---|---|
@@ -44,12 +46,12 @@ unused" below).
 ## Running the tests
 
 ```bash
-python -m pytest            # 103 tests
+python -m pytest            # 116 tests
 ```
 
-102 of the 103 tests use small in-memory fixtures and pass with **no data downloaded**
-(verified by hiding the index); the 1 remaining test skips automatically until the C2
-index is built. This is the quickest way
+114 of the 116 tests use small in-memory fixtures and pass with **no data downloaded**
+(verified by hiding the artifacts); the 2 remaining tests skip automatically until the C2
+index and the models are built. This is the quickest way
 to confirm a working install.
 
 ---
@@ -296,7 +298,8 @@ src/component2_similarity/       build_index.py  candidates.py  sequences.py  va
 src/component3_compatibility/    features.py  dataset.py  train.py  predict.py
 src/component4_property/         features.py  train.py  predict.py
 src/component5_optimization/     optimize.py
-tests/                           test_component1.py ... test_component5.py
+src/pipeline.py                  run_pipeline() — chains C1-C5, plus the CLI
+tests/                           test_component1.py ... test_component5.py  test_pipeline.py
 data/raw/                        downloaded datasets (git-ignored)
 data/processed/                  validation CSVs (committed); index + model (git-ignored)
 ```
@@ -305,6 +308,24 @@ Each component's `validate.py` is a standalone CLI with `--help`. Shared Rhea lo
 in `src/component1_classification/validate.py` and are imported by the later components.
 
 ## Pipeline usage (C1–C5)
+
+The orchestrator is the normal entry point:
+
+```python
+from src.pipeline import run_pipeline
+
+result = run_pipeline(["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"], method="pareto")
+result.reaction_classes     # ['hydrolysis'] — metadata; it does not filter candidates
+result.n_retrieved          # 2940 candidates from C2
+result.n_out_of_domain      # 73 flagged outside C3's training distribution
+result.ranked               # the ranked table (ranked tier first, flagged tier below)
+```
+
+On the example reaction that prints 2,940 candidates retrieved, 100 ranked in-domain and
+73 in the flagged tier. It unpacks as a tuple too
+(`ranked, classes, features, n_retrieved, n_ood = result`).
+
+Or call the components directly, which is what `run_pipeline` does:
 
 ```python
 from src.component1_classification.classify import classify_reaction
