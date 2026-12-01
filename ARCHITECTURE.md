@@ -70,7 +70,10 @@ reactions to their Swiss-Prot enzymes, keeps each enzyme's best match.
 ### `src/component3_compatibility/` — `features.py` + `dataset.py` + `train.py` + `predict.py`
 ```python
 # train.py — run once, offline; trains RF on ReactZyme positives + sampled negatives,
-#            saves data/processed/component3_model.pkl
+#            saves data/processed/component3_model.pkl. The shipped model is trained with
+#            `--max-positives 60000 --cover-all-reactions`, so the stored train_rhea_ids
+#            (and therefore in_domain) covers all 10,776 ReactZyme reactions.
+#            Held-out ROC AUC: 0.796 reaction split, 0.924 enzyme split (hard negatives).
 add_compatibility(reactant_smiles, product_smiles, candidates_df) -> DataFrame
     # + compatibility_score, in_domain   (needs the `sequence` column)
 ```

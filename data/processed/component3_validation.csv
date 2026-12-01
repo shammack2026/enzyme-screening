@@ -1,7 +1,7 @@
 split,trained_on,tested_on,roc_auc,avg_precision,n_train,n_test,test_positive_frac
-reaction,random,random,0.8149,0.8051,32122,7878,0.5000
-reaction,hard,hard,0.7100,0.6823,32122,7743,0.5087
-reaction,random,hard,0.6025,0.5902,32122,7743,0.5087
-enzyme,random,random,0.9508,0.9563,31964,8036,0.5000
-enzyme,hard,hard,0.9172,0.9216,31964,8036,0.5000
-enzyme,random,hard,0.8265,0.8255,31964,8036,0.5000
+reaction,random,random,0.8430,0.8485,95774,24226,0.5000
+reaction,hard,hard,0.7961,0.7780,95774,24225,0.5000
+reaction,random,hard,0.6109,0.6106,95774,24225,0.5000
+enzyme,random,random,0.9550,0.9611,96066,23934,0.5000
+enzyme,hard,hard,0.9241,0.9295,96066,23934,0.5000
+enzyme,random,hard,0.8410,0.8516,96066,23934,0.5000

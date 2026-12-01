@@ -94,7 +94,8 @@ Both are git-ignored (`*.npz`, `*.pkl`) and must be regenerated after cloning:
 
 ```bash
 python -m src.component2_similarity.build_index    # ~5 min  → component2_index.npz (2.6 MB)
-python -m src.component3_compatibility.train       # ~1 min  → component3_model.pkl (231 MB)
+python -m src.component3_compatibility.train --max-positives 60000 \
+    --cover-all-reactions                          # ~4 min  → component3_model.pkl (608 MB)
 python -m src.component4_property.train            # ~1 min  → component4_model.pkl
 ```
 
@@ -159,16 +160,16 @@ score and are ordered arbitrarily (by accession), so small-k figures carry that 
 ### C3 — compatibility classifier, ROC AUC
 
 Random forest (300 trees) on DRFP reaction bits + Biopython sequence descriptors;
-20,000 positives, 1:1 negatives.
+60,000 positives stratified to cover every ReactZyme reaction, 1:1 negatives.
 
 | split | trained on | tested on | ROC AUC | avg precision |
 |---|---|---|---|---|
-| reaction | random | random | 0.815 | 0.805 |
-| **reaction** | **hard** | **hard** | **0.710** | **0.682** |
-| reaction | random | hard | 0.603 | 0.590 |
-| enzyme | random | random | 0.951 | 0.956 |
-| **enzyme** | **hard** | **hard** | **0.917** | **0.922** |
-| enzyme | random | hard | 0.826 | 0.826 |
+| reaction | random | random | 0.843 | 0.849 |
+| **reaction** | **hard** | **hard** | **0.796** | **0.778** |
+| reaction | random | hard | 0.611 | 0.611 |
+| enzyme | random | random | 0.955 | 0.961 |
+| **enzyme** | **hard** | **hard** | **0.924** | **0.930** |
+| enzyme | random | hard | 0.841 | 0.852 |
 
 The bold rows are the defensible numbers. **The reaction split is the honest one** — no
 Rhea reaction appears on both sides, so the model must generalise to unseen chemistry.
@@ -177,7 +178,7 @@ training, and reaction identity carries most of the signal.
 
 **Negative sampling dominates the result, exactly as DATA_SOURCES.md warns.** The
 `random → hard` rows take the random-negative models and score them on hard negatives:
-0.815 → 0.603 and 0.951 → 0.826. That collapse is the inflation random negatives buy you,
+0.843 → 0.611 and 0.955 → 0.841. That collapse is the inflation random negatives buy you,
 measured rather than asserted. Hard negatives here are reactions that are *similar*
 (C2 DRFP Tanimoto) to one the enzyme really catalyses but that it is not annotated to —
 which is the discrimination the pipeline actually needs.
@@ -275,11 +276,15 @@ as out of domain). C5's `ood_policy` tiers on it, so the P95896 case above now a
 labelled rather than silently mixed in: it is flagged out-of-domain and ranked in the lower
 tier instead of looking like a confident "incompatible" verdict.
 
-One caveat on how strict the flag is. It records the reactions the *trained model* saw, not
-everything ReactZyme covers — with the default 20,000-positive subsample that is 3,861
-reactions out of ReactZyme's 10,776, so some candidates whose chemistry the dataset does
-contain are still flagged out of domain. That errs toward surfacing candidates rather than
-over-claiming coverage; `--max-positives 0` trains on everything and widens the flag.
+The flag records the reactions the *trained model* saw, so how C3 is trained decides how
+strict it is. The shipped model uses `--max-positives 60000 --cover-all-reactions`, which
+reserves one positive per reaction before filling the rest at random, so `train_rhea_ids`
+covers **all 10,776** ReactZyme reactions: a flagged candidate means its chemistry is
+genuinely absent from ReactZyme, not merely missed by a subsample. (Training on all 242,505
+positives needs roughly 14 GB peak and was not run here; the stratified 60k run peaks at
+3.8 GB and takes ~4 min.) A plain `--max-positives 20000` run covers only 3,861 reactions
+and flags far more candidates, so keep the flag in step with whatever model is trained —
+C5's tiering follows it.
 
 **Protonation and charge.** Rhea writes molecules as their pH 7.3 major microspecies, so
 raw hydrogen counts move with protonation state. C1 therefore uses `H − formal charge`,
@@ -317,12 +322,12 @@ from src.pipeline import run_pipeline
 result = run_pipeline(["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"], method="pareto")
 result.reaction_classes     # ['hydrolysis'] — metadata; it does not filter candidates
 result.n_retrieved          # 2940 candidates from C2
-result.n_out_of_domain      # 73 flagged outside C3's training distribution
+result.n_out_of_domain      # 8 flagged outside C3's training distribution
 result.ranked               # the ranked table (ranked tier first, flagged tier below)
 ```
 
 On the example reaction that prints 2,940 candidates retrieved, 100 ranked in-domain and
-73 in the flagged tier. It unpacks as a tuple too
+8 in the flagged tier. It unpacks as a tuple too
 (`ranked, classes, features, n_retrieved, n_ood = result`).
 
 Or call the components directly, which is what `run_pipeline` does:

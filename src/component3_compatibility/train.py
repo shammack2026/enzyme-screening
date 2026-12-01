@@ -50,8 +50,32 @@ def fit_model(X, y, n_trees=N_TREES, seed=0):
     return model.fit(X, y)
 
 
+def subsample_positives(pairs, max_positives, seed=0, cover_all_reactions=False):
+    """Trim the positive pairs to `max_positives`.
+
+    Plain sampling is uniform over pairs, so rare reactions drop out and `train_rhea_ids`
+    (and therefore C3's `in_domain` flag) ends up narrower than the dataset. With
+    `cover_all_reactions`, one positive per reaction is reserved first and the remaining
+    budget is filled at random, so every reaction in the data is represented.
+    """
+    if not max_positives or max_positives >= len(pairs):
+        return pairs.reset_index(drop=True)
+    if not cover_all_reactions:
+        return pairs.sample(n=max_positives, random_state=seed).reset_index(drop=True)
+
+    per_reaction = pairs.groupby("rhea_id", group_keys=False).sample(n=1, random_state=seed)
+    if len(per_reaction) >= max_positives:
+        print(f"  note: {pairs['rhea_id'].nunique()} reactions exceed max_positives="
+              f"{max_positives}; keeping one positive per reaction instead")
+        return per_reaction.reset_index(drop=True)
+    filler = (pairs.drop(per_reaction.index)
+                   .sample(n=max_positives - len(per_reaction), random_state=seed))
+    return pd.concat([per_reaction, filler]).reset_index(drop=True)
+
+
 def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BITS,
-             seed=0, n_trees=N_TREES, out=RESULTS_PATH, model_out=MODEL_PATH):
+             seed=0, n_trees=N_TREES, out=RESULTS_PATH, model_out=MODEL_PATH,
+             cover_all_reactions=False):
     index = load_index()
     pairs = load_pairs(data_path, index=index)
     true_of = pairs.groupby("uniprot_id")["rhea_id"].agg(set).to_dict()
@@ -60,8 +84,10 @@ def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BIT
           f"{len(all_reactions)} reactions")
 
     if max_positives and max_positives < len(pairs):
-        pairs = pairs.sample(n=max_positives, random_state=seed).reset_index(drop=True)
-        print(f"subsampled to {len(pairs)} positives")
+        pairs = subsample_positives(pairs, max_positives, seed, cover_all_reactions)
+        print(f"subsampled to {len(pairs)} positives covering "
+              f"{pairs['rhea_id'].nunique()} of {len(all_reactions)} reactions"
+              f"{' (stratified)' if cover_all_reactions else ''}")
 
     neighbours = reaction_neighbours(index, all_reactions)
     bits_of = reaction_bit_lookup(index, n_bits)
@@ -149,11 +175,14 @@ def main():
     parser.add_argument("--n-bits", type=int, default=N_BITS)
     parser.add_argument("--n-trees", type=int, default=N_TREES)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--cover-all-reactions", action="store_true",
+                        help="reserve one positive per reaction when subsampling, so "
+                             "train_rhea_ids (and in_domain) covers every reaction")
     parser.add_argument("--out", type=lambda s: Path(s) if s else None, default=RESULTS_PATH)
     parser.add_argument("--model-out", type=lambda s: Path(s) if s else None, default=MODEL_PATH)
     args = parser.parse_args()
     evaluate(args.data_path, args.max_positives, args.ratio, args.n_bits,
-             args.seed, args.n_trees, args.out, args.model_out)
+             args.seed, args.n_trees, args.out, args.model_out, args.cover_all_reactions)
 
 
 if __name__ == "__main__":
