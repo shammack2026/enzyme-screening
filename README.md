@@ -44,10 +44,10 @@ unused" below).
 ## Running the tests
 
 ```bash
-python -m pytest            # 94 tests
+python -m pytest            # 103 tests
 ```
 
-93 of the 94 tests use small in-memory fixtures and pass with **no data downloaded**
+102 of the 103 tests use small in-memory fixtures and pass with **no data downloaded**
 (verified by hiding the index); the 1 remaining test skips automatically until the C2
 index is built. This is the quickest way
 to confirm a working install.
@@ -265,10 +265,19 @@ a different reaction. The model is not misbehaving (on held-out ReactZyme pairs,
 score a median 0.78 vs 0.35 for negatives, AUC 0.876); the candidate is simply outside its
 training distribution. **Implication for C5:** `compatibility_score` is trustworthy mainly
 for candidates whose reactions ReactZyme covers. That coverage should be carried as its own
-column rather than hidden inside the score. **C5 implements that tiering** (`ood_policy`)
-but C3 does not yet emit the column, so `separate` and `exclude` raise a clear error until
-it is supplied and `include` is the only mode that runs out of the box. Adding it is a small
-change: store C3's training reaction IDs in the model bundle and compare at predict time.
+column rather than hidden inside the score. **That is what the `in_domain` flag does.**
+`train.py` stores every Rhea reaction the final model actually saw in the model bundle, and
+`add_compatibility` sets `in_domain` per candidate by comparing its `source_rhea_id` against
+that set (bare and `RHEA:`-prefixed spellings both match; a missing or unparseable ID counts
+as out of domain). C5's `ood_policy` tiers on it, so the P95896 case above now arrives
+labelled rather than silently mixed in: it is flagged out-of-domain and ranked in the lower
+tier instead of looking like a confident "incompatible" verdict.
+
+One caveat on how strict the flag is. It records the reactions the *trained model* saw, not
+everything ReactZyme covers — with the default 20,000-positive subsample that is 3,861
+reactions out of ReactZyme's 10,776, so some candidates whose chemistry the dataset does
+contain are still flagged out of domain. That errs toward surfacing candidates rather than
+over-claiming coverage; `--max-positives 0` trains on everything and widens the flag.
 
 **Protonation and charge.** Rhea writes molecules as their pH 7.3 major microspecies, so
 raw hydrogen counts move with protonation state. C1 therefore uses `H − formal charge`,
@@ -310,9 +319,9 @@ reactants, products = ["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"]
 info  = classify_reaction(reactants, products)          # {'reaction_classes': ['hydrolysis'], ...}
 cands = generate_candidates(reactants, products, top_k=10)
 cands = add_sequences(cands)                            # + sequence  (UniProt REST)
-cands = add_compatibility(reactants, products, cands)   # + compatibility_score
+cands = add_compatibility(reactants, products, cands)   # + compatibility_score, in_domain
 cands = add_property(cands)                             # + predicted_tm (°C)
-ranked = rank(cands, method="pareto", ood_policy="include")   # + objective_score, rank
+ranked = rank(cands, method="pareto")                   # + objective_score, rank, tier
 ```
 
 `add_sequences` fetches from the UniProt REST API in batches of 100; its `source=`

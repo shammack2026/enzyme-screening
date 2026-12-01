@@ -17,6 +17,7 @@ through the pipeline:
 | `source_rhea_id` | C2 | which known reaction it matched |
 | `similarity_score` | C2 | Tanimoto similarity to the input reaction |
 | `compatibility_score` | C3 | P(enzyme catalyzes the input reaction) |
+| `in_domain` | C3 | did C3 train on this candidate's source reaction? |
 | `predicted_tm` | C4 | predicted melting temperature (°C) |
 | `objective_score` / `rank` | C5 | final ranking |
 
@@ -34,7 +35,7 @@ input: reactant_smiles, product_smiles
    │                                  (uniprot_id, source_rhea_id, similarity_score)
    │      add_sequences()          → + sequence
    │
-   ├─ C3  add_compatibility()      → + compatibility_score
+   ├─ C3  add_compatibility()      → + compatibility_score, in_domain
    │
    ├─ C4  add_property()           → + predicted_tm
    │
@@ -71,7 +72,7 @@ reactions to their Swiss-Prot enzymes, keeps each enzyme's best match.
 # train.py — run once, offline; trains RF on ReactZyme positives + sampled negatives,
 #            saves data/processed/component3_model.pkl
 add_compatibility(reactant_smiles, product_smiles, candidates_df) -> DataFrame
-    # + compatibility_score   (needs the `sequence` column)
+    # + compatibility_score, in_domain   (needs the `sequence` column)
 ```
 Features are the reaction's DRFP bits (reused from the C2 index, folded to 1024) plus
 Biopython sequence descriptors. `dataset.py` holds the negative sampling — random or
@@ -100,9 +101,10 @@ weight_sensitivity(candidates_df, k=10, n_steps=11) -> DataFrame   # sweep w_tm 
 Pure optimization — no model, no data. Both objectives are **min-max normalized over the
 candidate set** before combining, because raw `compatibility_score` (0-1) and
 `predicted_tm` (deg C, compressed toward the mean) are not comparable. `ood_policy` tiers
-candidates on a boolean coverage column (see the C3/C4 universe mismatch in
-DATA_SOURCES.md); C3 does not emit that column yet, so `separate`/`exclude` require it to
-be supplied. Validated on controlled scenarios + weight sensitivity.
+candidates on C3's boolean `in_domain` column (see the C3/C4 universe mismatch in
+DATA_SOURCES.md), so a candidate scored outside C3's training distribution is tiered below
+the ranked list rather than mixed into it. Validated on controlled scenarios + weight
+sensitivity.
 
 ### Top level — `src/pipeline.py`
 ```python

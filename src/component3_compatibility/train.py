@@ -119,6 +119,15 @@ def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BIT
                          true_of=true_of, neighbours=neighbours)
     model = fit_model(featurize(full, bits_of, cache), full["label"].to_numpy(), n_trees, seed)
 
+    # Every reaction the final model actually saw, positives and sampled negatives alike.
+    # predict.py compares a candidate's source_rhea_id against this to set `in_domain`:
+    # ReactZyme covers only part of Rhea, so a candidate retrieved by C2 may be scored by a
+    # model that never saw its chemistry, and a low score then means "outside the training
+    # distribution" rather than "predicted incompatible".
+    train_rhea_ids = np.unique(full["rhea_id"].to_numpy(dtype=np.int64))
+    print(f"final model saw {len(train_rhea_ids)} distinct reactions "
+          f"(ReactZyme has {len(all_reactions)} indexed)")
+
     if out:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         results.to_csv(out, index=False, float_format="%.4f")
@@ -126,7 +135,8 @@ def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BIT
     if model_out:
         Path(model_out).parent.mkdir(parents=True, exist_ok=True)
         joblib.dump({"model": model, "n_bits": n_bits, "ratio": ratio,
-                     "negatives": "hard", "feature_names": feature_names(n_bits)}, model_out)
+                     "negatives": "hard", "feature_names": feature_names(n_bits),
+                     "train_rhea_ids": train_rhea_ids}, model_out)
         print(f"wrote {model_out}")
     return results
 

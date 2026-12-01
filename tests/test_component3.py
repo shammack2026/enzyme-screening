@@ -11,7 +11,9 @@ from src.component3_compatibility.dataset import (
 from src.component3_compatibility.features import (
     DESCRIPTOR_NAMES, descriptor_matrix, enzyme_descriptors, fold_bits, pair_features,
 )
-from src.component3_compatibility.predict import add_compatibility
+from src.component3_compatibility.predict import (
+    add_compatibility, flag_in_domain, normalize_rhea_ids,
+)
 from src.component3_compatibility.train import featurize
 
 SEQ = "MKWVTFISLLFLFSSAYSRGVFRRDAHKSEVAHRFKDLGEENFKALVLIAFAQYLQQCPF"
@@ -176,7 +178,9 @@ def toy_model(pairs, mini_index):
     data = build_dataset(pairs, strategy="hard", ratio=1, index=mini_index, seed=0)
     X = featurize(data, reaction_bit_lookup(mini_index, n_bits), {})
     model = RandomForestClassifier(n_estimators=10, random_state=0).fit(X, data["label"])
-    return {"model": model, "n_bits": n_bits, "negatives": "hard", "ratio": 1}
+    # reactions 1-3 were trained on; reaction 4 stands in for unseen chemistry
+    return {"model": model, "n_bits": n_bits, "negatives": "hard", "ratio": 1,
+            "train_rhea_ids": np.array([1, 2, 3], dtype=np.int64)}
 
 
 def test_add_compatibility(toy_model):
@@ -184,7 +188,7 @@ def test_add_compatibility(toy_model):
                                "similarity_score": [1.0, 0.5], "sequence": [SEQ, SEQ[:40]]})
     out = add_compatibility(*ESTER, candidates, model=toy_model)
     assert out["compatibility_score"].between(0, 1).all()
-    assert list(out.columns) == [*candidates.columns, "compatibility_score"]
+    assert list(out.columns) == [*candidates.columns, "compatibility_score", "in_domain"]
 
 
 def test_add_compatibility_handles_missing_sequence(toy_model):
@@ -208,3 +212,80 @@ def test_add_compatibility_validates_smiles(toy_model):
     candidates = pd.DataFrame({"uniprot_id": ["P1"], "sequence": [SEQ]})
     with pytest.raises(ValueError):
         add_compatibility(["nonsense"], ["CC"], candidates, model=toy_model)
+
+
+# --- in_domain coverage flag ---
+
+def test_in_domain_flags_trained_and_untrained_reactions(toy_model):
+    candidates = pd.DataFrame({
+        "uniprot_id": ["TRAINED", "UNTRAINED"],
+        "source_rhea_id": [1, 4],      # 1 was trained on, 4 was not
+        "similarity_score": [1.0, 0.9],
+        "sequence": [SEQ, SEQ[:40]],
+    })
+    out = add_compatibility(*ESTER, candidates, model=toy_model)
+    assert out.set_index("uniprot_id")["in_domain"].tolist() == [True, False]
+    # the score is still produced alongside the new column
+    assert "compatibility_score" in out.columns
+    assert out["compatibility_score"].between(0, 1).all()
+    assert out["in_domain"].dtype == bool
+
+
+def test_in_domain_is_false_without_a_source_rhea_id(toy_model):
+    out = add_compatibility(*ESTER, pd.DataFrame({"uniprot_id": ["P1"], "sequence": [SEQ]}),
+                            model=toy_model)
+    assert out["in_domain"].tolist() == [False]
+
+
+def test_in_domain_is_false_for_a_missing_or_unparseable_id(toy_model):
+    candidates = pd.DataFrame({"uniprot_id": ["A", "B", "C"],
+                               "source_rhea_id": [1, None, "not-an-id"],
+                               "sequence": [SEQ] * 3})
+    out = add_compatibility(*ESTER, candidates, model=toy_model)
+    assert out["in_domain"].tolist() == [True, False, False]
+
+
+def test_in_domain_accepts_the_rhea_prefixed_spelling(toy_model):
+    """ReactZyme writes 'RHEA:1' while C2 carries a bare int; both must match."""
+    candidates = pd.DataFrame({"uniprot_id": ["A", "B", "C"],
+                               "source_rhea_id": ["RHEA:1", " RHEA:3 ", "RHEA:4"],
+                               "sequence": [SEQ] * 3})
+    out = add_compatibility(*ESTER, candidates, model=toy_model)
+    assert out["in_domain"].tolist() == [True, True, False]
+
+
+def test_normalize_rhea_ids():
+    ids = normalize_rhea_ids(pd.Series(["RHEA:10000", 10000, None, "junk"]))
+    assert ids[0] == 10000 and ids[1] == 10000
+    assert not np.isfinite(ids[2]) and not np.isfinite(ids[3])
+
+
+def test_flag_in_domain_without_the_column():
+    assert flag_in_domain(pd.DataFrame({"uniprot_id": ["A", "B"]}), [1, 2]).tolist() == \
+           [False, False]
+
+
+def test_empty_candidates_carry_the_in_domain_column(toy_model):
+    out = add_compatibility(*ESTER, pd.DataFrame({"uniprot_id": [], "sequence": []}),
+                            model=toy_model)
+    assert out.empty and "in_domain" in out.columns
+
+
+def test_stale_bundle_without_train_rhea_ids_is_rejected(toy_model):
+    stale = {k: v for k, v in toy_model.items() if k != "train_rhea_ids"}
+    candidates = pd.DataFrame({"uniprot_id": ["P1"], "sequence": [SEQ]})
+    with pytest.raises(ValueError, match="re-run"):
+        add_compatibility(*ESTER, candidates, model=stale)
+
+
+def test_in_domain_feeds_component5_default_policy(toy_model):
+    """The flag's whole purpose: C5's default ood_policy must now run."""
+    from src.component5_optimization.optimize import rank
+    candidates = pd.DataFrame({
+        "uniprot_id": ["IN", "OUT"], "source_rhea_id": [1, 4],
+        "similarity_score": [1.0, 0.9], "sequence": [SEQ, SEQ[:40]],
+    })
+    scored = add_compatibility(*ESTER, candidates, model=toy_model).assign(predicted_tm=[55.0, 70.0])
+    ranked = rank(scored, ood_policy="separate")
+    assert ranked["tier"].tolist() == ["in_domain", "out_of_domain"]
+    assert ranked.iloc[0]["uniprot_id"] == "IN"   # ranked tier first despite OUT's higher Tm
