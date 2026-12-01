@@ -7,7 +7,9 @@ columns as it passes through — so the hand-off between components is a functio
 rather than glue code. See [ARCHITECTURE.md](ARCHITECTURE.md) for the contract and
 [DATA_SOURCES.md](DATA_SOURCES.md) for which dataset feeds which component and why.
 
-**Status: Components 1–4 implemented. Component 5 (ranking) is not written yet.**
+**Status: all five components implemented.** The one piece still missing is the top-level
+`src/pipeline.py` orchestrator described below — the components are called in sequence by
+hand, not yet by a committed function.
 
 | | component | entry point | state |
 |---|---|---|---|
@@ -15,7 +17,7 @@ rather than glue code. See [ARCHITECTURE.md](ARCHITECTURE.md) for the contract a
 | C2 | reaction similarity → candidate enzymes | `generate_candidates()` | done, validated |
 | C3 | ML enzyme–reaction compatibility | `add_compatibility()` | done, validated |
 | C4 | ML thermostability (Tm) prediction | `add_property()` | done, validated |
-| C5 | multiobjective ranking | `rank()` | not implemented |
+| C5 | multiobjective ranking | `rank()` | done, validated |
 
 The guiding principle: **reuse data assembly, build the methods.** Every dataset is
 reused as-is; every rule set, model and optimizer here is written from scratch.
@@ -42,10 +44,10 @@ unused" below).
 ## Running the tests
 
 ```bash
-python -m pytest            # 63 tests
+python -m pytest            # 94 tests
 ```
 
-62 of the 63 tests use small in-memory fixtures and pass with **no data downloaded**
+93 of the 94 tests use small in-memory fixtures and pass with **no data downloaded**
 (verified by hiding the index); the 1 remaining test skips automatically until the C2
 index is built. This is the quickest way
 to confirm a working install.
@@ -209,6 +211,31 @@ raw units suggest — on a real candidate list the spread was ~5 °C. Weighting 
 Both objectives should be normalised (z-scored or min-maxed over the candidate set) before
 any weighted sum, and the Pareto path is the safer default.
 
+### C5 — multiobjective ranking
+
+No dataset and no metric to report: C5 is an optimizer, so it is validated on controlled
+scenarios where the right answer is known by construction (31 tests) plus a weight
+sensitivity sweep. The tests pin the behaviour that matters: a candidate dominating on both
+objectives ranks first; a hand-built Pareto front is recovered exactly, with no dominated
+point admitted and no front member dominating another; the `top_n` cap, the three
+`ood_policy` modes and empty input all behave; and the ranking is deterministic under ties.
+
+**Normalization is load-bearing, and a test guards it.** On a real candidate list for
+pentanamide hydrolysis, `compatibility_score` spans 0.15-0.57 while `predicted_tm` spans
+only 49.9-55.0 °C. A raw weighted sum is numerically dominated by the Tm column, so the
+weights would be decorative. After normalization the sweep behaves as it should:
+
+| w_tm | 0.0 | 0.2 | 0.4 | 0.6 | 0.8 | 1.0 |
+|---|---|---|---|---|---|---|
+| top pick | Q9TUI8 | O08914 | O08914 | O08914 | O08914 | P43251 |
+| mean Tm of top 5 (°C) | 53.68 | 53.68 | 53.68 | 54.06 | 54.36 | 54.36 |
+| top-5 shared with w_tm=0 | 5 | 5 | 5 | 4 | 3 | 3 |
+
+The Pareto mode is the safer default for reporting, since it admits a candidate like
+P43251 — weak compatibility (0.17) but the highest predicted Tm — to front 1 rather than
+burying it, and leaves the trade-off explicit instead of resolving it with a weight nobody
+can defend.
+
 ---
 
 ## Design decisions worth knowing
@@ -238,7 +265,10 @@ a different reaction. The model is not misbehaving (on held-out ReactZyme pairs,
 score a median 0.78 vs 0.35 for negatives, AUC 0.876); the candidate is simply outside its
 training distribution. **Implication for C5:** `compatibility_score` is trustworthy mainly
 for candidates whose reactions ReactZyme covers. That coverage should be carried as its own
-column rather than hidden inside the score.
+column rather than hidden inside the score. **C5 implements that tiering** (`ood_policy`)
+but C3 does not yet emit the column, so `separate` and `exclude` raise a clear error until
+it is supplied and `include` is the only mode that runs out of the box. Adding it is a small
+change: store C3's training reaction IDs in the model bundle and compare at predict time.
 
 **Protonation and charge.** Rhea writes molecules as their pH 7.3 major microspecies, so
 raw hydrogen counts move with protonation state. C1 therefore uses `H − formal charge`,
@@ -256,7 +286,8 @@ src/component1_classification/   classify.py  validate.py  diagnose_fps.py
 src/component2_similarity/       build_index.py  candidates.py  sequences.py  validate.py
 src/component3_compatibility/    features.py  dataset.py  train.py  predict.py
 src/component4_property/         features.py  train.py  predict.py
-tests/                           test_component1.py ... test_component4.py
+src/component5_optimization/     optimize.py
+tests/                           test_component1.py ... test_component5.py
 data/raw/                        downloaded datasets (git-ignored)
 data/processed/                  validation CSVs (committed); index + model (git-ignored)
 ```
@@ -264,7 +295,7 @@ data/processed/                  validation CSVs (committed); index + model (git
 Each component's `validate.py` is a standalone CLI with `--help`. Shared Rhea loaders live
 in `src/component1_classification/validate.py` and are imported by the later components.
 
-## Pipeline usage (C1–C4)
+## Pipeline usage (C1–C5)
 
 ```python
 from src.component1_classification.classify import classify_reaction
@@ -272,6 +303,7 @@ from src.component2_similarity.candidates import generate_candidates
 from src.component2_similarity.sequences import add_sequences
 from src.component3_compatibility.predict import add_compatibility
 from src.component4_property.predict import add_property
+from src.component5_optimization.optimize import rank
 
 reactants, products = ["CCCCC(N)=O", "O"], ["CCCCC(=O)[O-]", "[NH4+]"]
 
@@ -280,6 +312,7 @@ cands = generate_candidates(reactants, products, top_k=10)
 cands = add_sequences(cands)                            # + sequence  (UniProt REST)
 cands = add_compatibility(reactants, products, cands)   # + compatibility_score
 cands = add_property(cands)                             # + predicted_tm (°C)
+ranked = rank(cands, method="pareto", ood_policy="include")   # + objective_score, rank
 ```
 
 `add_sequences` fetches from the UniProt REST API in batches of 100; its `source=`

@@ -92,10 +92,17 @@ representatives to test. Predicts Tm for candidates it never saw labeled.
 
 ### `src/component5_optimization/` — `optimize.py`
 ```python
-rank(candidates_df, w_compat=0.5, w_tm=0.5, method="weighted"|"pareto") -> DataFrame
+rank(candidates_df, w_compat=0.5, w_tm=0.5, method="weighted"|"pareto",
+     top_n=100, ood_policy="separate"|"exclude"|"include") -> DataFrame
+    # + norm_compatibility, norm_tm, objective_score, tier, rank (+ pareto_front)
+weight_sensitivity(candidates_df, k=10, n_steps=11) -> DataFrame   # sweep w_tm 0->1
 ```
-Combines `compatibility_score` + `predicted_tm`, returns the table sorted. Supports
-weighted sum and Pareto front. Validate on controlled scenarios + weight sensitivity.
+Pure optimization — no model, no data. Both objectives are **min-max normalized over the
+candidate set** before combining, because raw `compatibility_score` (0-1) and
+`predicted_tm` (deg C, compressed toward the mean) are not comparable. `ood_policy` tiers
+candidates on a boolean coverage column (see the C3/C4 universe mismatch in
+DATA_SOURCES.md); C3 does not emit that column yet, so `separate`/`exclude` require it to
+be supplied. Validated on controlled scenarios + weight sensitivity.
 
 ### Top level — `src/pipeline.py`
 ```python
