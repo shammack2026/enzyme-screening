@@ -1,6 +1,7 @@
 """Component 3 — train the enzyme-reaction compatibility model (run once, offline).
 
-    python -m src.component3_compatibility.train [--max-positives 20000] [--ratio 1]
+    python -m src.component3_compatibility.train          # reproduces the shipped model
+    python -m src.component3_compatibility.train --max-positives 5000   # quick dev run
 
 Evaluates a random forest on the grid of {reaction, enzyme} grouped split x
 {random, hard} negatives, and additionally scores each random-negative model on the hard
@@ -35,6 +36,13 @@ RESULTS_PATH = PROCESSED_DIR / "component3_validation.csv"
 N_BITS = 1024  # DRFP folded down from the index's 2048 to halve the feature matrix
 N_TREES = 300
 
+# Defaults reproduce the shipped model: 60k positives, stratified so every ReactZyme
+# reaction is represented and the stored train_rhea_ids (C3's `in_domain` flag) covers all
+# 10,776 of them. ~4 min, ~3.8 GB peak. All 242,505 positives needs ~14 GB, so it is not
+# the default; --max-positives 0 asks for it anyway, and a small budget is fine for dev.
+MAX_POSITIVES = 60000
+COVER_ALL_REACTIONS = True
+
 
 def featurize(data, bits_of, cache):
     """Model matrix for a labelled pair table (reaction bits + enzyme descriptors)."""
@@ -50,7 +58,7 @@ def fit_model(X, y, n_trees=N_TREES, seed=0):
     return model.fit(X, y)
 
 
-def subsample_positives(pairs, max_positives, seed=0, cover_all_reactions=False):
+def subsample_positives(pairs, max_positives, seed=0, cover_all_reactions=COVER_ALL_REACTIONS):
     """Trim the positive pairs to `max_positives`.
 
     Plain sampling is uniform over pairs, so rare reactions drop out and `train_rhea_ids`
@@ -73,9 +81,9 @@ def subsample_positives(pairs, max_positives, seed=0, cover_all_reactions=False)
     return pd.concat([per_reaction, filler]).reset_index(drop=True)
 
 
-def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BITS,
+def evaluate(data_path=REACTZYME_TSV, max_positives=MAX_POSITIVES, ratio=1, n_bits=N_BITS,
              seed=0, n_trees=N_TREES, out=RESULTS_PATH, model_out=MODEL_PATH,
-             cover_all_reactions=False):
+             cover_all_reactions=COVER_ALL_REACTIONS):
     index = load_index()
     pairs = load_pairs(data_path, index=index)
     true_of = pairs.groupby("uniprot_id")["rhea_id"].agg(set).to_dict()
@@ -170,14 +178,17 @@ def evaluate(data_path=REACTZYME_TSV, max_positives=20000, ratio=1, n_bits=N_BIT
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-path", type=Path, default=REACTZYME_TSV)
-    parser.add_argument("--max-positives", type=int, default=20000, help="0 = all pairs")
+    parser.add_argument("--max-positives", type=int, default=MAX_POSITIVES,
+                        help="positives to train on; 0 = all (needs ~14 GB)")
     parser.add_argument("--ratio", type=int, default=1, help="negatives per positive")
     parser.add_argument("--n-bits", type=int, default=N_BITS)
     parser.add_argument("--n-trees", type=int, default=N_TREES)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--cover-all-reactions", action="store_true",
+    parser.add_argument("--cover-all-reactions", action=argparse.BooleanOptionalAction,
+                        default=COVER_ALL_REACTIONS,
                         help="reserve one positive per reaction when subsampling, so "
-                             "train_rhea_ids (and in_domain) covers every reaction")
+                             "train_rhea_ids (and in_domain) covers every reaction "
+                             "(default: on; --no-cover-all-reactions samples uniformly)")
     parser.add_argument("--out", type=lambda s: Path(s) if s else None, default=RESULTS_PATH)
     parser.add_argument("--model-out", type=lambda s: Path(s) if s else None, default=MODEL_PATH)
     args = parser.parse_args()

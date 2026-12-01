@@ -94,8 +94,7 @@ Both are git-ignored (`*.npz`, `*.pkl`) and must be regenerated after cloning:
 
 ```bash
 python -m src.component2_similarity.build_index    # ~5 min  → component2_index.npz (2.6 MB)
-python -m src.component3_compatibility.train --max-positives 60000 \
-    --cover-all-reactions                          # ~4 min  → component3_model.pkl (608 MB)
+python -m src.component3_compatibility.train       # ~4 min  → component3_model.pkl (608 MB)
 python -m src.component4_property.train            # ~1 min  → component4_model.pkl
 ```
 
@@ -107,7 +106,7 @@ identically whether it is a training example or a live query.
 ```bash
 python -m src.component1_classification.validate --sample 0   # ~20 s
 python -m src.component2_similarity.validate                  # ~20 s
-python -m src.component3_compatibility.train                  # ~1 min
+python -m src.component3_compatibility.train                  # ~4 min
 python -m src.component4_property.train --model both          # ~2 min
 ```
 
@@ -277,14 +276,16 @@ labelled rather than silently mixed in: it is flagged out-of-domain and ranked i
 tier instead of looking like a confident "incompatible" verdict.
 
 The flag records the reactions the *trained model* saw, so how C3 is trained decides how
-strict it is. The shipped model uses `--max-positives 60000 --cover-all-reactions`, which
-reserves one positive per reaction before filling the rest at random, so `train_rhea_ids`
-covers **all 10,776** ReactZyme reactions: a flagged candidate means its chemistry is
-genuinely absent from ReactZyme, not merely missed by a subsample. (Training on all 242,505
-positives needs roughly 14 GB peak and was not run here; the stratified 60k run peaks at
-3.8 GB and takes ~4 min.) A plain `--max-positives 20000` run covers only 3,861 reactions
-and flags far more candidates, so keep the flag in step with whatever model is trained —
-C5's tiering follows it.
+strict it is. **The defaults reproduce the shipped model**: 60,000 positives, stratified so
+one positive per reaction is reserved before the rest are filled at random, which makes
+`train_rhea_ids` cover **all 10,776** ReactZyme reactions. A flagged candidate therefore
+means its chemistry is genuinely absent from ReactZyme, not merely missed by a subsample.
+
+Overrides, if you need them: `--max-positives 5000` for a fast dev run, `--max-positives 0`
+for all 242,505 positives (needs ~14 GB peak; the 60k default peaks at 3.8 GB in ~4 min),
+and `--no-cover-all-reactions` to sample uniformly instead. The last two change which
+reactions count as in-domain, and C5's tiering follows the flag — so a model trained with
+narrower coverage will push more candidates into the flagged tier.
 
 **Protonation and charge.** Rhea writes molecules as their pH 7.3 major microspecies, so
 raw hydrogen counts move with protonation state. C1 therefore uses `H − formal charge`,
